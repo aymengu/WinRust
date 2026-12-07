@@ -186,7 +186,7 @@ pub(crate) unsafe fn drag_over_previews(p: POINT) {
     let (cur, since) = EXT_DWELL.get();
     if cur != w as usize {
         EXT_DWELL.set((w as usize, now_ms()));
-    } else if now_ms().saturating_sub(since) > 400 && GetForegroundWindow() != w {
+    } else if now_ms().saturating_sub(since) > 250 && GetForegroundWindow() != w {
         bring(w);
     }
 }

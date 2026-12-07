@@ -2257,7 +2257,10 @@ unsafe fn keep_in_place(hwnd: HWND) {
 
 const DRAG_TIMER: usize = 10; // 1-8 are the bar's own timers
 
-thread_local! { static DRAG_OVER: Cell<i32> = const { Cell::new(NONE) }; }
+thread_local! {
+    static DRAG_OVER: Cell<i32> = const { Cell::new(NONE) };
+    static DRAG_SINCE: Cell<u64> = const { Cell::new(0) }; // when the dragged file arrived on DRAG_OVER
+}
 
 /// Something dragged from another window (a file from Explorer) and held over an app button brings that app forward (#265). An app
 /// with several windows opens its previews instead: held over a card for a moment, that window comes forward, so the file can be
@@ -2282,14 +2285,22 @@ unsafe fn drag_hover(hwnd: HWND) {
         ScreenToClient(hwnd, &mut p);
         h = hit(hwnd, p.x, p.y);
     }
-    if DRAG_OVER.replace(h) != h || button_key(h).is_none() { return; }
+    let arrived = DRAG_OVER.replace(h) != h;
+    if arrived {
+        DRAG_SINCE.set(now_ms());
+    }
+    if button_key(h).is_none() { return; }
     let wins: Vec<HWND> = BTNS.with_borrow(|b| b.get(h as usize).map(|b| b.wins.clone()).unwrap_or_default());
     if wins.len() > 1 {
-        if thumbs::preview_of() == h { return; } // already showing this button's previews: do not lay them out again every tick
+        // several windows: the previews open the moment the file arrives on the button, and stay while it is held there
+        if thumbs::preview_of() == h { return; }
         if thumbs::show_preview(h, tip_cx(&bar_layout(hwnd), h)) { return; }
     }
-    thumbs::hide_preview();
-    if let Some(w) = wins.first().copied().filter(|&w| GetForegroundWindow() != w) { bring(w); }
+    if arrived { thumbs::hide_preview(); }
+    // one window: it comes forward once the file has rested on the button for a moment, not when it only passes over it
+    if now_ms().saturating_sub(DRAG_SINCE.get()) > 300 {
+        if let Some(w) = wins.first().copied().filter(|&w| GetForegroundWindow() != w) { bring(w); }
+    }
 }
 
 /// SetForegroundWindow that also works when the request comes from a keyboard hook (we have not "received input" then).
@@ -3996,7 +4007,7 @@ fn main() {
         hist::init(hwnd);
         bar_anim(hwnd); // the bar slides in (it starts hidden above the screen)
         SetTimer(hwnd, 3, 250, None); // fullscreen watch
-        SetTimer(hwnd, DRAG_TIMER, 120, None); // drag from another app held over a button (drag_hover)
+        SetTimer(hwnd, DRAG_TIMER, 40, None); // drag from another app held over a button (drag_hover)
         windows_sys::Win32::UI::Accessibility::SetWinEventHook(0x000A, 0x000B, null_mut(), Some(snap_proc), 0, 0, 0); // EVENT_SYSTEM_MOVESIZESTART..END
         // foreground, minimize start/end, create..hide, name, cloaked/uncloaked (2 = WINEVENT_SKIPOWNPROCESS). Not
         // LOCATIONCHANGE: it fires for every caret and cursor move; a fullscreen switch comes as ABN_FULLSCREENAPP and the 1 s tick
