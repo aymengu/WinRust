@@ -2255,6 +2255,8 @@ unsafe fn keep_in_place(hwnd: HWND) {
     }
 }
 
+const DRAG_TIMER: usize = 10; // 1-8 are the bar's own timers
+
 thread_local! { static DRAG_OVER: Cell<i32> = const { Cell::new(NONE) }; }
 
 /// Something dragged from another window (a file from Explorer) and held over an app button brings that app forward (#265). An app
@@ -2282,7 +2284,10 @@ unsafe fn drag_hover(hwnd: HWND) {
     }
     if DRAG_OVER.replace(h) != h || button_key(h).is_none() { return; }
     let wins: Vec<HWND> = BTNS.with_borrow(|b| b.get(h as usize).map(|b| b.wins.clone()).unwrap_or_default());
-    if wins.len() > 1 && thumbs::show_preview(h, tip_cx(&bar_layout(hwnd), h)) { return; }
+    if wins.len() > 1 {
+        if thumbs::preview_of() == h { return; } // already showing this button's previews: do not lay them out again every tick
+        if thumbs::show_preview(h, tip_cx(&bar_layout(hwnd), h)) { return; }
+    }
     thumbs::hide_preview();
     if let Some(w) = wins.first().copied().filter(|&w| GetForegroundWindow() != w) { bring(w); }
 }
@@ -3747,7 +3752,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             refresh_windows();
             repaint_if_changed(hwnd, false);
         }
-        WM_TIMER if wp == 8 => drag_hover(hwnd), // a file dragged in from another app
+        WM_TIMER if wp == DRAG_TIMER => drag_hover(hwnd), // a file dragged in from another app
         WM_TIMER => {
             hide_taskbar_if_shown();
             if work_area_drifted() && may_fix_drift() { place(hwnd); }
@@ -3991,7 +3996,7 @@ fn main() {
         hist::init(hwnd);
         bar_anim(hwnd); // the bar slides in (it starts hidden above the screen)
         SetTimer(hwnd, 3, 250, None); // fullscreen watch
-        SetTimer(hwnd, 8, 120, None); // drag from another app held over a button (drag_hover)
+        SetTimer(hwnd, DRAG_TIMER, 120, None); // drag from another app held over a button (drag_hover)
         windows_sys::Win32::UI::Accessibility::SetWinEventHook(0x000A, 0x000B, null_mut(), Some(snap_proc), 0, 0, 0); // EVENT_SYSTEM_MOVESIZESTART..END
         // foreground, minimize start/end, create..hide, name, cloaked/uncloaked (2 = WINEVENT_SKIPOWNPROCESS). Not
         // LOCATIONCHANGE: it fires for every caret and cursor move; a fullscreen switch comes as ABN_FULLSCREENAPP and the 1 s tick

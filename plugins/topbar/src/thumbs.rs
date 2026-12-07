@@ -191,6 +191,11 @@ pub(crate) unsafe fn drag_over_previews(p: POINT) {
     }
 }
 
+/// The app button whose previews are showing, or NONE.
+pub(crate) fn preview_of() -> i32 {
+    PV_BTN.get()
+}
+
 /// Shows the windows of app button `btn` as live previews above it. False when it has no windows (the caller shows the tip).
 pub(crate) unsafe fn show_preview(btn: i32, cx: i32) -> bool {
     let wins: Vec<HWND> = BTNS.with_borrow(|b| b.get(btn as usize).map(|b| b.wins.clone()).unwrap_or_default()).into_iter().filter(|&w| IsWindow(w) != 0).collect();
