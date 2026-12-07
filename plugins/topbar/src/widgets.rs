@@ -11,8 +11,21 @@ fn file() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|a| PathBuf::from(a).join(r"WinRust\widgets.txt"))
 }
 
-/// Reads the file again when it changed; true when the texts did.
+/// Once a second: the prayer-time pill, then the mods' texts. True when either changed.
 pub(crate) fn poll() -> bool {
+    let a = crate::adhan::tick();
+    poll_mods() || a
+}
+
+/// The pills in order: the prayer times (accent colour when `true`), then the mods' widgets.
+fn items() -> Vec<(String, bool)> {
+    let mut v: Vec<(String, bool)> = if vert() { vec![] } else { crate::adhan::pill().into_iter().collect() };
+    v.extend(TEXTS.lock().unwrap().iter().cloned().map(|t| (t, false)));
+    v
+}
+
+/// Reads the file again when it changed; true when the texts did.
+fn poll_mods() -> bool {
     let Some(f) = file() else { return false };
     let stamp = std::fs::metadata(&f).and_then(|m| m.modified()).ok();
     if *STAMP.lock().unwrap() == stamp {
@@ -36,32 +49,33 @@ const GAP: i32 = 4;
 
 /// The width the widgets take on the bar (0 without any, or on a side bar).
 pub(crate) fn width() -> i32 {
-    let t = TEXTS.lock().unwrap().clone();
+    let t = items();
     if t.is_empty() || vert() {
         return 0;
     }
     unsafe {
         let [_, f_small, _, _] = bar_fonts();
         let dc = CreateCompatibleDC(null_mut());
-        let w: i32 = t.iter().map(|s| text_size(dc, f_small, s).0 + 2 * sc(PAD) + sc(GAP)).sum();
+        let w: i32 = t.iter().map(|(s, _)| text_size(dc, f_small, s).0 + 2 * sc(PAD) + sc(GAP)).sum();
         DeleteDC(dc);
         w + sc(GAP)
     }
 }
 
 pub(crate) unsafe fn paint(dc: HDC, x0: i32, top: i32, bot: i32) {
-    let t = TEXTS.lock().unwrap().clone();
+    let t = items();
     if t.is_empty() || vert() {
         return;
     }
     let [_, f_small, _, _] = bar_fonts();
     let mut x = x0 + sc(GAP);
     let (pt, pb) = (top + sc(4), bot - sc(4));
-    for s in &t {
+    for (s, hot) in &t {
         let w = text_size(dc, f_small, s).0 + 2 * sc(PAD);
-        fill(dc, RECT { left: x, top: pt, right: x + w, bottom: pb }, mix(pal().bg, pal().hover, 0.8), sc(8));
+        let pill = RECT { left: x, top: pt, right: x + w, bottom: pb };
+        fill(dc, pill, if *hot { pal().accent } else { mix(pal().bg, pal().hover, 0.8) }, sc(8));
         SelectObject(dc, f_small);
-        text(dc, s, RECT { left: x, top: pt, right: x + w, bottom: pb }, pal().text, DT_CENTER);
+        text(dc, s, pill, if *hot { on_accent() } else { pal().text }, DT_CENTER);
         x += w + sc(GAP);
     }
 }

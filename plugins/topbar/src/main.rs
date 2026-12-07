@@ -33,6 +33,8 @@ mod settings;
 mod second; // a bar on every other monitor
 mod notif; // notifications under the calendar
 mod thumbs;
+mod prayer; // prayer times from the sun's position (pure maths)
+mod adhan; // the prayer-time pill and the adhan sound
 mod wmi;
 use {tray::*, status::*, run::*, shot::*, lang::*, settings::*};
 use windows::{
