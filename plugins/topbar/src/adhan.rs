@@ -54,7 +54,7 @@ fn compute(cfg: &Cfg, date: (i32, i32, i32), tz: f64) -> Day {
 
 /// The adhan: the user's adhan.wav (adhan-fajr.wav for Fajr) next to adhan.txt, else the system's notification sound.
 unsafe fn sound(prayer: usize) {
-    use windows::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_FILENAME, SND_NODEFAULT};
+    use windows::Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC, SND_FILENAME, SND_NODEFAULT};
     let own = [if prayer == 0 { Some("adhan-fajr.wav") } else { None }, Some("adhan.wav")].into_iter().flatten().map(appdata_file).find(|f| f.is_file());
     match own {
         Some(f) => {
@@ -62,7 +62,8 @@ unsafe fn sound(prayer: usize) {
             let _ = PlaySoundW(windows::core::PCWSTR(w.as_ptr()), None, SND_FILENAME | SND_ASYNC | SND_NODEFAULT);
         }
         None => {
-            windows_sys::Win32::UI::WindowsAndMessaging::MessageBeep(windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONASTERISK);
+            let w = wide("SystemAsterisk"); // the user's own "notification" sound from Windows' sound scheme
+            let _ = PlaySoundW(windows::core::PCWSTR(w.as_ptr()), None, SND_ALIAS | SND_ASYNC);
         }
     }
 }
