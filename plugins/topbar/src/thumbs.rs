@@ -164,6 +164,33 @@ thread_local! {
     static PV_AWAY: Cell<u64> = const { Cell::new(0) };
 }
 
+thread_local! {
+    static EXT_DWELL: Cell<(usize, u64)> = const { Cell::new((0, 0)) }; // window a dragged file is held over, and since when
+}
+
+/// A file dragged from another app is held at screen point `p` over the previews: the card under it gets the accent ring, and once
+/// the pointer has rested on it for a moment its window comes forward. The previews stay, so the file can move to the other card.
+pub(crate) unsafe fn drag_over_previews(p: POINT) {
+    let pv = PVWND.get();
+    let mut c = p;
+    ScreenToClient(pv, &mut c);
+    let k = PV.with_borrow(|v| card_at(&v.1, c.x, c.y));
+    if PV.with_borrow_mut(|v| std::mem::replace(&mut v.3, k)) != k {
+        InvalidateRect(pv, null(), 0);
+    }
+    PV_AWAY.set(0);
+    let Some(w) = k.and_then(|k| PV.with_borrow(|v| v.0.get(k).copied())) else {
+        EXT_DWELL.set((0, 0));
+        return;
+    };
+    let (cur, since) = EXT_DWELL.get();
+    if cur != w as usize {
+        EXT_DWELL.set((w as usize, now_ms()));
+    } else if now_ms().saturating_sub(since) > 400 && GetForegroundWindow() != w {
+        bring(w);
+    }
+}
+
 /// Shows the windows of app button `btn` as live previews above it. False when it has no windows (the caller shows the tip).
 pub(crate) unsafe fn show_preview(btn: i32, cx: i32) -> bool {
     let wins: Vec<HWND> = BTNS.with_borrow(|b| b.get(btn as usize).map(|b| b.wins.clone()).unwrap_or_default()).into_iter().filter(|&w| IsWindow(w) != 0).collect();
@@ -248,7 +275,9 @@ pub(crate) unsafe extern "system" fn pv_proc(hwnd: HWND, msg: u32, wp: WPARAM, l
             let mut wr: RECT = zeroed();
             GetWindowRect(hwnd, &mut wr);
             let inside = pt.x >= wr.left && pt.x < wr.right && pt.y >= wr.top && pt.y < wr.bottom;
-            if inside || HOT.get() == PV_BTN.get() {
+            // a file dragged in from another app is held over the button: the bar gets no mouse messages then, HOT is stale
+            let dragged_here = GetAsyncKeyState(VK_LBUTTON as i32) < 0 && DRAG_OVER.get() == PV_BTN.get();
+            if inside || dragged_here || HOT.get() == PV_BTN.get() {
                 PV_AWAY.set(0);
             } else if PV_AWAY.get() == 0 {
                 PV_AWAY.set(now_ms());

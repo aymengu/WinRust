@@ -2257,21 +2257,34 @@ unsafe fn keep_in_place(hwnd: HWND) {
 
 thread_local! { static DRAG_OVER: Cell<i32> = const { Cell::new(NONE) }; }
 
-/// Something dragged from another window and held over an app button brings that app forward (#265).
-// shortcut: polled by the 1 s tick, so 1-2 s; an OLE drop target if that feels slow
+/// Something dragged from another window (a file from Explorer) and held over an app button brings that app forward (#265). An app
+/// with several windows opens its previews instead: held over a card for a moment, that window comes forward, so the file can be
+/// dropped on the right one (thumbs::drag_over_previews). The bar is elevated and cannot be a drop target for a normal app (UIPI),
+/// so the drop itself always lands on the window.
+// shortcut: polled by a 120 ms timer (id 8), the bar gets no mouse messages during another app's drag
 unsafe fn drag_hover(hwnd: HWND) {
-    let mut p = POINT { x: 0, y: 0 };
-    GetCursorPos(&mut p);
     // our own presses are in BUTTON_DRAG: not a drag from outside
-    let held = GetAsyncKeyState(VK_LBUTTON as i32) < 0 && BUTTON_DRAG.with_borrow(|d| d.is_none()) && WindowFromPoint(p) == hwnd;
+    let down = GetAsyncKeyState(VK_LBUTTON as i32) < 0 && BUTTON_DRAG.with_borrow(|d| d.is_none());
+    let mut p = POINT { x: 0, y: 0 };
+    let mut at = null_mut();
+    if down {
+        GetCursorPos(&mut p);
+        at = WindowFromPoint(p);
+    }
+    if down && !at.is_null() && at == thumbs::PVWND.get() {
+        thumbs::drag_over_previews(p); // over the previews of the button the drag came to
+        return;
+    }
     let mut h = NONE;
-    if held {
+    if down && at == hwnd {
         ScreenToClient(hwnd, &mut p);
         h = hit(hwnd, p.x, p.y);
     }
     if DRAG_OVER.replace(h) != h || button_key(h).is_none() { return; }
-    let w = BTNS.with_borrow(|b| b.get(h as usize).and_then(|b| b.wins.first().copied()));
-    if let Some(w) = w.filter(|&w| GetForegroundWindow() != w) { bring(w); }
+    let wins: Vec<HWND> = BTNS.with_borrow(|b| b.get(h as usize).map(|b| b.wins.clone()).unwrap_or_default());
+    if wins.len() > 1 && thumbs::show_preview(h, tip_cx(&bar_layout(hwnd), h)) { return; }
+    thumbs::hide_preview();
+    if let Some(w) = wins.first().copied().filter(|&w| GetForegroundWindow() != w) { bring(w); }
 }
 
 /// SetForegroundWindow that also works when the request comes from a keyboard hook (we have not "received input" then).
@@ -3734,6 +3747,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             refresh_windows();
             repaint_if_changed(hwnd, false);
         }
+        WM_TIMER if wp == 8 => drag_hover(hwnd), // a file dragged in from another app
         WM_TIMER => {
             hide_taskbar_if_shown();
             if work_area_drifted() && may_fix_drift() { place(hwnd); }
@@ -3746,7 +3760,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 refresh_windows(); // safety net for a window event the hook did not report
             }
             fs_update(hwnd); // style switches (auto-hide, dock) take effect without a window event
-            drag_hover(hwnd);
             keep_in_place(hwnd);
             repaint_if_changed(hwnd, true);
         }
@@ -3978,6 +3991,7 @@ fn main() {
         hist::init(hwnd);
         bar_anim(hwnd); // the bar slides in (it starts hidden above the screen)
         SetTimer(hwnd, 3, 250, None); // fullscreen watch
+        SetTimer(hwnd, 8, 120, None); // drag from another app held over a button (drag_hover)
         windows_sys::Win32::UI::Accessibility::SetWinEventHook(0x000A, 0x000B, null_mut(), Some(snap_proc), 0, 0, 0); // EVENT_SYSTEM_MOVESIZESTART..END
         // foreground, minimize start/end, create..hide, name, cloaked/uncloaked (2 = WINEVENT_SKIPOWNPROCESS). Not
         // LOCATIONCHANGE: it fires for every caret and cursor move; a fullscreen switch comes as ABN_FULLSCREENAPP and the 1 s tick
