@@ -15,6 +15,7 @@ struct St {
     tomorrow: Day,
     fired: Option<(f64, usize)>, // (julian date, prayer) of the adhan that already sounded
     plan: Option<Plan>,
+    n: u32, // ticks so far: the settings file is checked every 5th
 }
 
 static ST: Mutex<Option<St>> = Mutex::new(None);
@@ -73,10 +74,11 @@ pub(crate) fn tick() -> bool {
     let mut g = ST.lock().unwrap();
     let st = g.get_or_insert_with(|| {
         let (cfg, stamp) = load();
-        St { cfg, stamp, key: (0, 0, 0, 0), today: [f64::NAN; 6], tomorrow: [f64::NAN; 6], fired: None, plan: None }
+        St { cfg, stamp, key: (0, 0, 0, 0), today: [f64::NAN; 6], tomorrow: [f64::NAN; 6], fired: None, plan: None, n: 0 }
     });
-    // settings edited
-    let stamp = std::fs::metadata(file()).and_then(|m| m.modified()).ok();
+    // settings edited (looked at every 5 s: a file system call per second for nothing)
+    st.n = st.n.wrapping_add(1);
+    let stamp = if st.n % 5 == 1 { std::fs::metadata(file()).and_then(|m| m.modified()).ok() } else { st.stamp };
     if stamp != st.stamp {
         let (cfg, s) = load();
         st.cfg = cfg;

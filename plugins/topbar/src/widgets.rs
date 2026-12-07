@@ -47,19 +47,33 @@ fn parse(s: &str) -> Vec<String> {
 const PAD: i32 = 10; // inside a pill, each side
 const GAP: i32 = 4;
 
+// (texts, scale and font size, when measured, width): layout() asks for the width on every mouse move, and measuring text
+// through GDI each time was the one expensive thing in it
+static WIDTH: Mutex<Option<(String, (u32, u32), u64, i32)>> = Mutex::new(None);
+
 /// The width the widgets take on the bar (0 without any, or on a side bar).
 pub(crate) fn width() -> i32 {
     let t = items();
     if t.is_empty() || vert() {
         return 0;
     }
-    unsafe {
+    let key = t.iter().map(|(s, _)| s.as_str()).collect::<Vec<_>>().join("\n");
+    let sig = (SCALE.get().to_bits(), opt(Opt::FontPct));
+    let now = unsafe { now_ms() };
+    if let Some((k, s, at, w)) = WIDTH.lock().unwrap().as_ref() {
+        if *k == key && *s == sig && now.saturating_sub(*at) < 5000 {
+            return *w;
+        }
+    }
+    let w = unsafe {
         let [_, f_small, _, _] = bar_fonts();
         let dc = CreateCompatibleDC(null_mut());
         let w: i32 = t.iter().map(|(s, _)| text_size(dc, f_small, s).0 + 2 * sc(PAD) + sc(GAP)).sum();
         DeleteDC(dc);
         w + sc(GAP)
-    }
+    };
+    *WIDTH.lock().unwrap() = Some((key, sig, now, w));
+    w
 }
 
 pub(crate) unsafe fn paint(dc: HDC, x0: i32, top: i32, bot: i32) {

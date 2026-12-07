@@ -214,8 +214,8 @@ fn appdata_file(name: &str) -> PathBuf {
 
 /// The bar's small settings: a number in a file of its own, 0 = the default. Read once, the paint code asks for them all the time.
 #[derive(Clone, Copy)]
-pub(crate) enum Opt { NoSearch, NoTaskView, NoGear, StartFirst, Keyboard, BigAltTab, HideDelay, SearchPill, FontPct, NoToasts }
-pub(crate) const OPTS: [(Opt, &str); 10] = [
+pub(crate) enum Opt { NoSearch, NoTaskView, NoGear, StartFirst, Keyboard, BigAltTab, HideDelay, SearchPill, FontPct, NoToasts, Smooth }
+pub(crate) const OPTS: [(Opt, &str); 11] = [
     (Opt::NoSearch, "topbar-no-search.txt"),
     (Opt::NoTaskView, "topbar-no-taskview.txt"),
     (Opt::NoGear, "topbar-no-gear.txt"),
@@ -226,10 +226,11 @@ pub(crate) const OPTS: [(Opt, &str); 10] = [
     (Opt::SearchPill, "topbar-search-pill.txt"),
     (Opt::FontPct, "topbar-font-percent.txt"),
     (Opt::NoToasts, "topbar-no-toasts.txt"),
+    (Opt::Smooth, "topbar-smooth.txt"), // 1 = the old, slower animations
 ];
-static OPT_VALS: std::sync::OnceLock<[std::sync::atomic::AtomicU32; 10]> = std::sync::OnceLock::new();
+static OPT_VALS: std::sync::OnceLock<[std::sync::atomic::AtomicU32; 11]> = std::sync::OnceLock::new();
 
-fn opt_vals() -> &'static [std::sync::atomic::AtomicU32; 10] {
+fn opt_vals() -> &'static [std::sync::atomic::AtomicU32; 11] {
     OPT_VALS.get_or_init(|| OPTS.map(|(_, f)| std::fs::read_to_string(appdata_file(f)).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0).into()))
 }
 
@@ -400,7 +401,7 @@ unsafe fn tf_slide(e: f32) -> i32 {
 /// Opening progress 0..1 of the tray flyout, eased, and of its icon `n` (each one starts 25 ms after the previous).
 unsafe fn tf_progress(n: i32) -> f32 {
     let age = now_ms().saturating_sub(TF_ANIM.get().0) as f32;
-    ease(((age - 25.0 * n as f32) / 200.0).clamp(0.0, 1.0))
+    ease(((age - anim(25.0) * n as f32) / anim(200.0)).clamp(0.0, 1.0))
 }
 
 unsafe extern "system" fn fly_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -1977,6 +1978,17 @@ fn mix(a: u32, b: u32, t: f32) -> u32 {
     ch(0) | ch(8) << 8 | ch(16) << 16
 }
 
+/// An animation length in ms: the bar is near-instant by default (about an eighth of the old time, enough to avoid a hard flicker),
+/// and `topbar-smooth.txt` containing 1 brings the old durations back.
+pub(crate) fn anim(ms: f32) -> f32 {
+    if opt(Opt::Smooth) != 0 { ms } else { ms * 0.12 }
+}
+
+/// How long the pointer rests on a button before its previews or tip show.
+fn hover_delay() -> u32 {
+    if opt(Opt::Smooth) != 0 { 450 } else { 130 }
+}
+
 fn ease(t: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
@@ -1994,7 +2006,7 @@ unsafe fn hv(key: i32, on: bool) -> f32 {
         let e = m.entry(key).or_insert((0.0, now));
         let dt = now.saturating_sub(e.1).min(50) as f32; // a long pause must not make the first frame jump
         e.1 = now;
-        e.0 = if e.0 < target { (e.0 + dt / 130.0).min(target) } else { (e.0 - dt / 180.0).max(target) };
+        e.0 = if e.0 < target { (e.0 + dt / anim(130.0)).min(target) } else { (e.0 - dt / anim(180.0)).max(target) };
         e.0
     });
     if v != target {
@@ -2025,7 +2037,7 @@ unsafe fn press(key: i32) {
 /// 1.0 right after the click, easing to 0 over 320 ms (keeps the painter running meanwhile).
 unsafe fn press_t(key: i32) -> f32 {
     let (k, t0) = PRESS.get();
-    let t = now_ms().saturating_sub(t0) as f32 / 320.0;
+    let t = now_ms().saturating_sub(t0) as f32 / anim(320.0);
     if k != key || t >= 1.0 {
         return 0.0;
     }
@@ -2042,7 +2054,7 @@ unsafe fn appear(key: isize) -> f32 {
         }
         *m.entry(key).or_insert(now)
     });
-    let t = now.saturating_sub(t0) as f32 / 260.0;
+    let t = now.saturating_sub(t0) as f32 / anim(260.0);
     if t >= 1.0 {
         return 1.0;
     }
@@ -2067,7 +2079,7 @@ unsafe fn bar_step(hwnd: HWND) {
     let now = now_ms();
     let dt = now.saturating_sub(BAR_T.replace(now)).min(50) as f32;
     let p = BAR_P.get();
-    let p = if p < target { (p + dt / 380.0).min(target) } else { (p - dt / 240.0).max(target) };
+    let p = if p < target { (p + dt / anim(380.0)).min(target) } else { (p - dt / anim(240.0)).max(target) };
     BAR_P.set(p);
     let shown = p > 0.0 && IsWindowVisible(hwnd) == 0;
     if shown {
@@ -2260,6 +2272,7 @@ unsafe fn keep_in_place(hwnd: HWND) {
 const DRAG_TIMER: usize = 10; // 1-8 are the bar's own timers
 
 thread_local! {
+    static DRAG_FAST: Cell<bool> = const { Cell::new(false) }; // the poll runs at 30 ms only while the left button is down
     static DRAG_OVER: Cell<i32> = const { Cell::new(NONE) };
     static DRAG_SINCE: Cell<u64> = const { Cell::new(0) }; // when the dragged file arrived on DRAG_OVER
 }
@@ -2272,6 +2285,9 @@ thread_local! {
 unsafe fn drag_hover(hwnd: HWND) {
     // our own presses are in BUTTON_DRAG: not a drag from outside
     let down = GetAsyncKeyState(VK_LBUTTON as i32) < 0 && BUTTON_DRAG.with_borrow(|d| d.is_none());
+    if DRAG_FAST.replace(down) != down {
+        SetTimer(hwnd, DRAG_TIMER, if down { 30 } else { 250 }, None); // idle: 4 wake-ups a second, not 25
+    }
     let mut p = POINT { x: 0, y: 0 };
     let mut at = null_mut();
     if down {
@@ -3798,7 +3814,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             if HOT.replace(h) != h {
                 hide_tip(hwnd);
                 if h != NONE {
-                    SetTimer(hwnd, 2, 450, None);
+                    SetTimer(hwnd, 2, hover_delay(), None);
                 }
                 InvalidateRect(hwnd, null(), 0);
             }
@@ -4009,7 +4025,7 @@ fn main() {
         hist::init(hwnd);
         bar_anim(hwnd); // the bar slides in (it starts hidden above the screen)
         SetTimer(hwnd, 3, 250, None); // fullscreen watch
-        SetTimer(hwnd, DRAG_TIMER, 40, None); // drag from another app held over a button (drag_hover)
+        SetTimer(hwnd, DRAG_TIMER, 250, None); // drag from another app held over a button (drag_hover)
         windows_sys::Win32::UI::Accessibility::SetWinEventHook(0x000A, 0x000B, null_mut(), Some(snap_proc), 0, 0, 0); // EVENT_SYSTEM_MOVESIZESTART..END
         // foreground, minimize start/end, create..hide, name, cloaked/uncloaked (2 = WINEVENT_SKIPOWNPROCESS). Not
         // LOCATIONCHANGE: it fires for every caret and cursor move; a fullscreen switch comes as ABN_FULLSCREENAPP and the 1 s tick
